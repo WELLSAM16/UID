@@ -54,6 +54,117 @@ function exportLabel(key: string): string {
   return PUMK_DB_FIELDS.find((f) => f.key === key)?.label || key;
 }
 
+/* ---------------------------- Impor massal ---------------------------- */
+
+const IMPORT_MAX_ROWS = 500;
+
+type ImportMode = "skip" | "upsert";
+type ImportRowStatus =
+  | "create"
+  | "update"
+  | "skip"
+  | "error"
+  | "created"
+  | "updated"
+  | "skipped";
+
+interface ImportResultRow {
+  row: number;
+  noId: string;
+  nama: string;
+  unitId: string;
+  status: ImportRowStatus;
+  message: string;
+}
+
+interface ImportSummary {
+  total: number;
+  create: number;
+  update: number;
+  skip: number;
+  error: number;
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+/** Normalisasi header: "NO ID / Kontrak" → "noidkontrak". */
+const normHeader = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** Peta header (label atau key) → kunci field, agar file hasil Export bisa diimpor balik. */
+const HEADER_TO_KEY: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const f of PUMK_DB_FIELDS) {
+    map[normHeader(f.key)] = f.key;
+    map[normHeader(f.label)] = f.key;
+  }
+  map[normHeader("Unit")] = "unitId";
+  map[normHeader("NO ID")] = "noId";
+  return map;
+})();
+
+/** Ubah matriks sheet (baris pertama = header) menjadi objek ber-kunci field. */
+function parseImportRows(aoa: unknown[][]): Record<string, unknown>[] {
+  const header = (aoa[0] || []).map((h) => String(h ?? ""));
+  const keys = header.map((h) => HEADER_TO_KEY[normHeader(h)] || "");
+  if (!keys.includes("noId") || !keys.includes("nama")) {
+    throw new Error(
+      "Header wajib memuat kolom NO ID dan Nama Mitra. Gunakan template yang disediakan."
+    );
+  }
+  return aoa
+    .slice(1)
+    .filter((r) => Array.isArray(r) && r.some((c) => String(c ?? "").trim() !== ""))
+    .map((r) => {
+      const obj: Record<string, unknown> = {};
+      keys.forEach((k, i) => {
+        if (!k) return;
+        const v = r[i];
+        obj[k] =
+          v === undefined || v === null
+            ? ""
+            : typeof v === "number"
+              ? v
+              : String(v).trim();
+      });
+      return obj;
+    });
+}
+
+function importStatusLabel(status: ImportRowStatus): string {
+  switch (status) {
+    case "create":
+      return "Baru";
+    case "update":
+      return "Diperbarui";
+    case "skip":
+      return "Dilewati";
+    case "error":
+      return "Error";
+    case "created":
+      return "Ditambahkan";
+    case "updated":
+      return "Terperbarui";
+    default:
+      return "Dilewati";
+  }
+}
+
+function importStatusColor(status: ImportRowStatus): string {
+  switch (status) {
+    case "create":
+    case "created":
+      return "#047857";
+    case "update":
+    case "updated":
+      return "#0369a1";
+    case "error":
+      return "var(--danger)";
+    default:
+      return "var(--text-muted)";
+  }
+}
+
 export default function PumkDatabasePage() {
   const { user, loading: authLoading, getToken } = useAuth();
   const router = useRouter();
@@ -74,6 +185,19 @@ export default function PumkDatabasePage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Impor massal Excel/CSV
+  const [importOpen, setImportOpen] = useState(false);
+  const [importRows, setImportRows] = useState<Record<string, unknown>[]>([]);
+  const [importFileName, setImportFileName] = useState("");
+  const [importMode, setImportMode] = useState<ImportMode>("skip");
+  const [preview, setPreview] = useState<{ rows: ImportResultRow[]; summary: ImportSummary } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importDone, setImportDone] = useState<ImportSummary | null>(null);
+  const [showPaste, setShowPaste] = useState(false);
+  const [pasteText, setPasteText] = useState("");
 
   const authFetch = useCallback(
     async (url: string, init?: RequestInit): Promise<Response> => {
@@ -272,8 +396,176 @@ export default function PumkDatabasePage() {
     XLSX.writeFile(wb, `Database_PUMK_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
+  /* ------------------------- Impor Excel/CSV ------------------------- */
+
+  const openImport = () => {
+    setImportOpen(true);
+    setImportRows([]);
+    setImportFileName("");
+    setImportMode("skip");
+    setPreview(null);
+    setImportError("");
+    setImportDone(null);
+    setShowPaste(false);
+    setPasteText("");
+  };
+
+  const closeImport = () => {
+    if (importing) return;
+    setImportOpen(false);
+    setImportRows([]);
+    setPreview(null);
+    setImportError("");
+    setImportDone(null);
+    setPasteText("");
+  };
+
+  const downloadImportTemplate = () => {
+    const header = PUMK_DB_FIELDS.map((f) => f.label);
+    const example = PUMK_DB_FIELDS.map((f) => {
+      switch (f.key) {
+        case "noId":
+          return "01-01-396/96";
+        case "nama":
+          return "CONTOH MITRA";
+        case "unitId":
+          return "UP3 BINTARO";
+        case "kolektibilitas":
+          return "Lancar";
+        case "pks":
+          return "PKS 2026";
+        case "totalSaldoJuli":
+          return 1000000;
+        default:
+          return "";
+      }
+    });
+    const ws = XLSX.utils.aoa_to_sheet([header, example]);
+    ws["!cols"] = header.map((h) => ({ wch: Math.min(28, Math.max(12, h.length + 2)) }));
+    const guide = XLSX.utils.aoa_to_sheet([
+      ["Label kolom (header)", "Kunci sistem", "Wajib", "Tipe", "Grup"],
+      ...PUMK_DB_FIELDS.map((f) => [
+        f.label,
+        f.key,
+        f.required ? "Ya" : "Tidak",
+        f.type,
+        f.group,
+      ]),
+      [],
+      ["Catatan", "Jangan ubah nama header. Kolom kosong boleh dihapus."],
+      ["Batas", `Maksimal ${IMPORT_MAX_ROWS} baris per impor; bagi file jika lebih.`],
+      ["Duplikat", "NO ID dibandingkan tanpa membedakan huruf besar/kecil."],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Import");
+    XLSX.utils.book_append_sheet(wb, guide, "Panduan");
+    XLSX.writeFile(wb, "Template_Import_Database_PUMK.xlsx");
+  };
+
+  const runImportPreview = async (rows: Record<string, unknown>[], mode: ImportMode) => {
+    setPreviewLoading(true);
+    setImportError("");
+    try {
+      const res = await authFetch("/api/pumk/database/bulk", {
+        method: "POST",
+        body: JSON.stringify({ rows, mode, dryRun: true }),
+      });
+      const data = await parseJson(res);
+      setPreview({
+        rows: Array.isArray(data.rows) ? (data.rows as ImportResultRow[]) : [],
+        summary: data.summary as ImportSummary,
+      });
+    } catch (e) {
+      setPreview(null);
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const applyParsedRows = async (rows: Record<string, unknown>[], name: string) => {
+    if (rows.length === 0) throw new Error("Tidak ada baris data yang bisa diimpor.");
+    if (rows.length > IMPORT_MAX_ROWS) {
+      throw new Error(
+        `File berisi ${rows.length} baris; maksimal ${IMPORT_MAX_ROWS} baris per impor. Bagi file lalu impor bertahap.`
+      );
+    }
+    setImportFileName(name);
+    setImportRows(rows);
+    await runImportPreview(rows, importMode);
+  };
+
+  const handleImportFile = async (file: File) => {
+    setImportError("");
+    setImportDone(null);
+    setPreview(null);
+    setImportRows([]);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array" });
+      const sheetName = wb.SheetNames[0];
+      const ws = sheetName ? wb.Sheets[sheetName] : undefined;
+      if (!ws) throw new Error("Sheet pertama tidak ditemukan di file.");
+      const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+        header: 1,
+        blankrows: false,
+        defval: "",
+      });
+      await applyParsedRows(parseImportRows(aoa), file.name);
+    } catch (e) {
+      setImportRows([]);
+      setImportError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleImportPaste = async () => {
+    setImportError("");
+    setImportDone(null);
+    setPreview(null);
+    setImportRows([]);
+    try {
+      const lines = pasteText.replace(/\r/g, "").split("\n").filter((l) => l.trim() !== "");
+      if (lines.length < 2) throw new Error("Tempel minimal satu baris header dan satu baris data.");
+      const aoa = lines.map((l) => l.split("\t"));
+      await applyParsedRows(parseImportRows(aoa), "(tempel dari Excel)");
+    } catch (e) {
+      setImportRows([]);
+      setImportError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const changeImportMode = (mode: ImportMode) => {
+    setImportMode(mode);
+    if (importRows.length > 0 && !importDone) void runImportPreview(importRows, mode);
+  };
+
+  const runImport = async () => {
+    if (importRows.length === 0) return;
+    setImporting(true);
+    setImportError("");
+    try {
+      const res = await authFetch("/api/pumk/database/bulk", {
+        method: "POST",
+        body: JSON.stringify({ rows: importRows, mode: importMode, dryRun: false }),
+      });
+      const data = await parseJson(res);
+      setPreview({
+        rows: Array.isArray(data.rows) ? (data.rows as ImportResultRow[]) : [],
+        summary: data.summary as ImportSummary,
+      });
+      setImportDone(data.summary as ImportSummary);
+      setImportRows([]);
+      await load();
+    } catch (e) {
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const renderCell = (row: PumkDatabaseMitra, key: string) => {
     const value = pumkDbValue(row, key);
+
     if (key === "linkFolder") {
       const url = String(value || "");
       return url ? (
@@ -305,7 +597,8 @@ export default function PumkDatabasePage() {
         <div>
           <h1 style={{ fontSize: "2.2rem", margin: 0, color: "#111" }}>Database PUMK</h1>
           <p style={{ margin: "5px 0 0 0", color: "#111", fontSize: "0.9rem", maxWidth: "820px" }}>
-            Master mitra PUMK internal. Admin UID dapat menambah, mengubah, dan menghapus data.
+            Master mitra PUMK internal. Admin UID dapat menambah satu per satu, mengimpor Excel/CSV
+            sekaligus, mengubah, dan menghapus data.
             Folder PKS &amp; piutang diisi per mitra. Halaman ini tidak membuka akses ke Google Sheet.
             Unit penanggung jawab bisa diubah satu per satu di sini, atau sekaligus lewat
             <b> PUMK → Target PUMK</b> (pilih mitra per unit).
@@ -314,6 +607,13 @@ export default function PumkDatabasePage() {
         <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn btn-primary" onClick={openCreate} style={{ fontWeight: 700 }}>
             + Tambah Mitra
+          </button>
+          <button
+            className="btn"
+            onClick={openImport}
+            style={{ background: "#8b5cf6", color: "#fff", border: "none", padding: "8px 16px", fontSize: "0.9rem", fontWeight: 700 }}
+          >
+            ⬆ Import Excel/CSV
           </button>
           <button
             className="btn"
@@ -560,6 +860,179 @@ export default function PumkDatabasePage() {
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {importOpen && (
+        <div
+          onClick={closeImport}
+          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", backdropFilter: "blur(5px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: "16px" }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel"
+            style={{ width: "100%", maxWidth: "1100px", maxHeight: "92vh", overflowY: "auto", padding: "22px 26px" }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import mitra PUMK dari Excel atau CSV"
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", marginBottom: "10px" }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: "1.2rem" }}>Import Mitra dari Excel/CSV</h2>
+                <div style={{ marginTop: "4px", fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                  Unggah file, periksa pratinjau, lalu impor. Maksimal {IMPORT_MAX_ROWS} baris per impor.
+                </div>
+              </div>
+              <button className="btn" onClick={closeImport} disabled={importing} style={{ background: "rgba(255,255,255,0.1)", padding: "6px 12px" }} aria-label="Tutup">
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "12px" }}>
+              <button className="btn" onClick={downloadImportTemplate} style={{ background: "rgba(139,92,246,0.14)", color: "#6d28d9", fontWeight: 700 }}>
+                ⬇ Unduh Template
+              </button>
+              <label className="btn" style={{ background: "#38bdf8", color: "#fff", fontWeight: 700, cursor: "pointer" }}>
+                📄 Pilih File Excel/CSV
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImportFile(file);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+              <button
+                className="btn"
+                onClick={() => setShowPaste((v) => !v)}
+                style={{ background: "rgba(255,255,255,0.7)", border: "1px solid var(--card-border)", fontWeight: 600 }}
+              >
+                {showPaste ? "Sembunyikan tempel" : "Tempel dari Excel"}
+              </button>
+              {importFileName && (
+                <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>Sumber: {importFileName}</span>
+              )}
+            </div>
+
+            {showPaste && (
+              <div style={{ marginBottom: "12px" }}>
+                <textarea
+                  className="input-field"
+                  rows={5}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder={"Tempel dari Excel (baris pertama = header, kolom dipisah TAB):\nNO ID / Kontrak\tNama Mitra\tUnit Penanggung Jawab\n01-01-396/96\tCONTOH MITRA\tUP3 BINTARO"}
+                  style={{ width: "100%", boxSizing: "border-box", fontFamily: "monospace", fontSize: "0.8rem" }}
+                />
+                <button
+                  className="btn btn-primary"
+                  onClick={handleImportPaste}
+                  disabled={!pasteText.trim() || previewLoading || importing}
+                  style={{ marginTop: "8px", fontWeight: 700 }}
+                >
+                  Proses Tempelan
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: "18px", flexWrap: "wrap", marginBottom: "12px", fontSize: "0.85rem" }}>
+              <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <input type="radio" name="import-mode" checked={importMode === "skip"} disabled={importing || !!importDone} onChange={() => changeImportMode("skip")} />
+                Lewati NO ID yang sudah ada
+              </label>
+              <label style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <input type="radio" name="import-mode" checked={importMode === "upsert"} disabled={importing || !!importDone} onChange={() => changeImportMode("upsert")} />
+                Perbarui NO ID yang sudah ada (upsert)
+              </label>
+            </div>
+
+            {importError && (
+              <div style={{ marginBottom: "12px", padding: "10px 14px", borderRadius: "8px", background: "rgba(239,68,68,0.1)", color: "var(--danger)", fontSize: "0.85rem" }}>
+                {importError}
+              </div>
+            )}
+
+            {importDone && (
+              <div style={{ marginBottom: "12px", padding: "10px 14px", borderRadius: "8px", background: "rgba(16,185,129,0.12)", color: "#047857", fontSize: "0.85rem", fontWeight: 600 }}>
+                Import selesai: {importDone.created} ditambahkan, {importDone.updated} diperbarui,{" "}
+                {importDone.skipped} dilewati, {importDone.error} error.
+              </div>
+            )}
+
+            {previewLoading && (
+              <div style={{ padding: "18px", textAlign: "center", color: "var(--text-muted)", fontSize: "0.85rem" }}>
+                Memvalidasi {importRows.length} baris…
+              </div>
+            )}
+
+            {!previewLoading && preview && (
+              <>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "10px", fontSize: "0.8rem" }}>
+                  <span style={{ padding: "4px 10px", borderRadius: "999px", background: "rgba(16,185,129,0.12)", color: "#047857", fontWeight: 600 }}>
+                    Baru: {preview.summary.create}
+                  </span>
+                  <span style={{ padding: "4px 10px", borderRadius: "999px", background: "rgba(56,189,248,0.14)", color: "#0369a1", fontWeight: 600 }}>
+                    Update: {preview.summary.update}
+                  </span>
+                  <span style={{ padding: "4px 10px", borderRadius: "999px", background: "rgba(100,116,139,0.12)", color: "#475569", fontWeight: 600 }}>
+                    Dilewati: {preview.summary.skip}
+                  </span>
+                  <span style={{ padding: "4px 10px", borderRadius: "999px", background: "rgba(239,68,68,0.1)", color: "var(--danger)", fontWeight: 600 }}>
+                    Error: {preview.summary.error}
+                  </span>
+                  <span style={{ padding: "4px 10px", borderRadius: "999px", background: "rgba(0,0,0,0.05)", color: "var(--text-muted)", fontWeight: 600 }}>
+                    Total: {preview.summary.total}
+                  </span>
+                </div>
+
+                <div style={{ maxHeight: "340px", overflow: "auto", border: "1px solid var(--card-border)", borderRadius: "10px" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
+                    <thead>
+                      <tr style={{ background: "rgba(56,189,248,0.08)" }}>
+                        {["Baris", "NO ID", "Nama", "Unit", "Status", "Keterangan"].map((h) => (
+                          <th key={h} style={{ textAlign: "left", padding: "9px 10px", whiteSpace: "nowrap", fontWeight: 700, background: "#f8fafc", position: "sticky", top: 0 }}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {preview.rows.map((r) => (
+                        <tr key={`${r.row}-${r.noId}`} style={{ borderTop: "1px solid var(--card-border)" }}>
+                          <td style={{ padding: "8px 10px", color: "var(--text-muted)" }}>{r.row}</td>
+                          <td style={{ padding: "8px 10px" }}>{r.noId || "—"}</td>
+                          <td style={{ padding: "8px 10px", maxWidth: "220px", overflowWrap: "anywhere" }}>{r.nama || "—"}</td>
+                          <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>{r.unitId ? formatUnitDisplay(r.unitId) : "—"}</td>
+                          <td style={{ padding: "8px 10px", fontWeight: 700, color: importStatusColor(r.status), whiteSpace: "nowrap" }}>
+                            {importStatusLabel(r.status)}
+                          </td>
+                          <td style={{ padding: "8px 10px", color: r.status === "error" ? "var(--danger)" : "var(--text-muted)" }}>{r.message}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "16px", paddingTop: "14px", borderTop: "1px solid var(--card-border)" }}>
+              <button type="button" className="btn" onClick={closeImport} disabled={importing} style={{ background: "rgba(255,255,255,0.1)" }}>
+                {importDone ? "Tutup" : "Batal"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={runImport}
+                disabled={importing || previewLoading || !preview || !!importDone || preview.summary.create + preview.summary.update === 0}
+                style={{ fontWeight: 700 }}
+              >
+                {importing
+                  ? "Mengimpor…"
+                  : `Impor ${preview ? preview.summary.create + preview.summary.update : 0} baris`}
+              </button>
+            </div>
           </div>
         </div>
       )}
