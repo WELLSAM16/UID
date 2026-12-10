@@ -191,8 +191,26 @@ export default function StakeholderRealisasiPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `API ${res.status}`);
       await loadSaved();
-    } catch (e: any) {
-      setSavedError(e?.message || String(e));
+    } catch (e: unknown) {
+      setSavedError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** Setelah ACC Asman, TL meneruskan kegiatan ke antrean Admin UID. */
+  const forwardToAdmin = async (a: SavedActivity) => {
+    try {
+      setSavedError(null);
+      const token = await getToken();
+      const res = await fetch(`/api/stakeholder-activities/${a.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ action: "transition", to: "pending_admin" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `API ${res.status}`);
+      await loadSaved();
+    } catch (e: unknown) {
+      setSavedError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -620,14 +638,24 @@ export default function StakeholderRealisasiPage() {
                       </div>
                     )}
                   </div>
-                  {isEditable && (
-                    <button
-                      onClick={() => deleteSaved(a)}
-                      style={{ background: "none", border: "none", color: "var(--danger)", cursor: "pointer", fontSize: "0.8rem", fontWeight: 700 }}
-                    >
-                      Hapus
-                    </button>
-                  )}
+                  <div style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
+                    {isEditable && (
+                      <button
+                        onClick={() => deleteSaved(a)}
+                        style={{ background: "none", border: "none", color: "var(--danger)", cursor: "pointer", fontSize: "0.8rem", fontWeight: 700 }}
+                      >
+                        Hapus
+                      </button>
+                    )}
+                    {a.status === "acc_asman" && a.authorUid === user?.uid && (
+                      <button
+                        onClick={() => forwardToAdmin(a)}
+                        style={{ padding: "8px 14px", borderRadius: "10px", border: "none", background: "var(--primary)", color: "#fff", cursor: "pointer", fontSize: "0.8rem", fontWeight: 700, whiteSpace: "nowrap" }}
+                      >
+                        Kirim ke Admin UID
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );

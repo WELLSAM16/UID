@@ -149,6 +149,22 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ["administrator", "admin_uid", "admin"];
     }
 
+    // Database mitra PUMK (identitas + data keuangan + folder PKS).
+    // Semua akses lewat Admin SDK (/api/pumk/database, /api/pumk); client
+    // langsung hanya boleh dibaca admin. Tulis langsung ditolak.
+    match /pumk_database/{docId} {
+      allow read: if request.auth != null && isAdminRole();
+      allow write: if false;
+    }
+
+    // Rencana postingan UP (kalender konten + path media).
+    // Baca semua user login, tulis hanya admin — keduanya lewat API
+    // (/api/posting-plans); rules ini pengaman akses langsung.
+    match /posting_plans/{planId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
     // Draf press release: pola sama seperti content_drafts (SLA 7 hari + TTL 90 hari).
     match /press_release_drafts/{draftId} {
       allow create: if request.auth != null

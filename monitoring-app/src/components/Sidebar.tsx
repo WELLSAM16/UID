@@ -120,7 +120,7 @@ export default function Sidebar() {
 
   return (
     <div className="glass-panel sidebar-container">
-      <div>
+      <div className="sidebar-body">
         <div className="sidebar-header" style={{ padding: "0 24px", marginBottom: "40px" }}>
           <div>
             <img src="/pln.svg" alt="Logo PLN" style={{ width: "130px", height: "auto", display: "block" }} />

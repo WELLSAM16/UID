@@ -53,12 +53,36 @@ a {
 
 .sidebar-container {
   width: 260px;
-  min-height: calc(100vh - 40px);
+  height: calc(100vh - 40px);
   margin: 20px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   padding: 24px 0;
+  /* Menempel di layar: tombol Logout selalu terlihat tanpa scroll ke bawah. */
+  position: sticky;
+  top: 20px;
+  align-self: flex-start;
+}
+
+/* Isi sidebar bisa bergulir sendiri; footer (Logout) tetap di bawah. */
+.sidebar-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar-container .sidebar-nav {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 8px;
+}
+
+.sidebar-footer {
+  flex-shrink: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-border);
 }
 
 /* Dropdown pengganti tab — hanya tampil di HP */
@@ -163,9 +187,11 @@ a {
 
   .sidebar-container {
     width: auto;
+    height: auto;
     min-height: auto;
     margin: 10px;
     padding: 14px 0;
+    position: static;
   }
 
   .sidebar-container .sidebar-header {
